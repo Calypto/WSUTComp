@@ -41,6 +41,7 @@ V35
   - Spectator voice chat: make spectators default to the Team channel instead of staying on Public when they become active players
   - Hitsounds: add "Hit Mismatch Sound" checkbox (default on) that plays a sound if the client and server disagree on a shot (fully-compensated weapons only)
   - Rework Onslaught spawning to work better when something is blocking a spawn
+  - Fix EmoticonsReplicationInfo leak
 
 V34
 - fix missing team-color material initialization for shock beams, combos, bio and flak

@@ -85,7 +85,11 @@ event Tick(float deltaTime)
 	if (nextIndex == EmoteActor.Smileys.Length) {
         bTearOff = true; // Stop replication
         Disable('Tick');
-		//NetUpdateFrequency = 1;
+		// The owner's channel closes RelevantTimeout after tear-off, which only needs an
+		// occasional relevancy pass; don't consider this actor 10 times a second until then
+		// (and forever after). RemoteRole is left alone: with it at ROLE_None the actor
+		// would never be considered again, so the open channel would never close.
+		NetUpdateFrequency = 1;
 		return;
     }
 
@@ -395,6 +399,11 @@ simulated function int VisibleToRaw( string S, int VisibleIndex )
 
 defaultproperties
 {
+     // ReplicationInfo defaults bAlwaysRelevant to true, which overrides
+     // bOnlyRelevantToOwner: every client got a channel (and a torn-off orphan copy
+     // that outlives the player) for every player's emoticon list. Only the owner
+     // uses it (PlayerOwner.EmoteInfo), and the RPCs only ever went to the owner.
+     bAlwaysRelevant=False
      bOnlyRelevantToOwner=True
 //	 NetUpdateFrequency=200 // Emote replication fails at high tick rate so this is required
 //	 NetPriority=3.0
