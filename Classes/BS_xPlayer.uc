@@ -224,6 +224,12 @@ var int MaxSavedMoves;
 var bool bTrimSavedMoves; // MOVE-TRIM: client copy of RepInfo.bTrimSavedMoves
 var config float SavedMovesWarningInterval;
 var float LastSavedMovesWarning;
+// The end of SavedMoves as ReplicateMove last left it, so most frames skip walking the list.
+// Outside ReplicateMove the list is only shortened from the front or cleared, never appended to,
+// so while SavedMoves != None the cached tail is still the tail. MoveTailLinks is an upper bound
+// on the list length - 1 (front removals only lower the real one).
+var transient SavedMove MoveTail, MoveTailPrev;
+var transient int MoveTailLinks;
 var int TauntCount;
 var bool bLimitTaunts;
 
@@ -5639,6 +5645,16 @@ event ClientSetViewTarget(Actor a)
 // GetFreeMove() is replaced with GetFreeMoveEx(), which respects the
 // configurable MaxSavedMoves value. This is to prevent rubberbanding when
 // playing on high FPS and/or high ping.
+//
+// It makes the same moves and packets as stock with less script work per frame:
+// - The end of the saved move list comes from MoveTail (see its declaration), not a walk.
+// - Stock searched the whole list every frame for the move to send again with the next one
+//   (OldMove), which only a frame that sends uses. FindOldMove runs only on those frames, before
+//   the merge changes the list, so it sees the list stock's walk saw. Turret seats skip it, as
+//   their CallServerMove ignores it.
+// - SavedMove's final helpers (SetMoveFor, SetInitialPosition, PostUpdate), GetStartLocation
+//   (every move is a plain SavedMove), GetFreeMoveEx's free list pop and CompressAccel are
+//   written out here.
 function ReplicateMove
 (
     float DeltaTime,
@@ -5648,88 +5664,112 @@ function ReplicateMove
 )
 {
     local SavedMove NewMove, OldMove, AlmostLastMove, LastMove;
+    local Actor MoveBase;
     local byte ClientRoll;
     local float OldTimeDelta, NetMoveDelta;
-    local int OldAccel, MoveCount;
-    local vector BuildAccel, AccelNorm, MoveLoc, CompareAccel;
-	local bool bPendingJumpStatus, bMerge;
+    local int OldAccel, MoveCount, C;
+    local vector BuildAccel, MoveLoc;
+    local bool bPendingJumpStatus, bMerge, bOldMovePawn, bFindOldMove, bHoldMove;
 
-	MaxResponseTime = Default.MaxResponseTime * Level.TimeDilation;
-	DeltaTime = FMin(DeltaTime, MaxResponseTime);
+    MaxResponseTime = Default.MaxResponseTime * Level.TimeDilation;
+    DeltaTime = FMin(DeltaTime, MaxResponseTime);
 
-	// find the most recent move, and the most recent interesting move
+    // find the most recent move
     if ( SavedMoves != None )
     {
-        LastMove = SavedMoves;
-        AlmostLastMove = LastMove;
-        AccelNorm = Normal(NewAccel);
-        while ( LastMove.NextMove != None )
+        // stock's OldMove search tested for a pawn here, before anything moved
+        bOldMovePawn = (Pawn != None);
+        if ( bTrimSavedMoves && MaxSavedMoves > 1                                       // MOVE-TRIM
+            && MoveTailLinks < MaxSavedMoves && MoveTail != None && MoveTail.NextMove == None )
         {
-            MoveCount++; // MOVE-TRIM: ends as the list length - 1
-            // find most recent interesting move to send redundantly
-            if ( LastMove.IsJumpMove() )
-			{
-                OldMove = LastMove;
-            }
-            else if ( (Pawn != None) && ((OldMove == None) || !OldMove.IsJumpMove()) )
-            {
-				// see if acceleration direction changed
-				if ( OldMove != None )
-					CompareAccel = Normal(OldMove.Acceleration);
-				else
-					CompareAccel = AccelNorm;
-
-				if ( (LastMove.Acceleration != CompareAccel) && ((normal(LastMove.Acceleration) Dot CompareAccel) < 0.95) )
-					OldMove = LastMove;
-			}
-
+            // Still the list's end, and below MaxSavedMoves, so no trim is due
+            LastMove = MoveTail;
+            AlmostLastMove = MoveTailPrev; // only read when LastMove isn't the head, so still its predecessor
+            MoveCount = MoveTailLinks;
+            bFindOldMove = true;
+        }
+        else
+        {
+            LastMove = SavedMoves;
             AlmostLastMove = LastMove;
-            LastMove = LastMove.NextMove;
-        }
-        if ( LastMove.IsJumpMove() )
-		{
-            OldMove = LastMove;
-        }
-        else if ( (Pawn != None) && ((OldMove == None) || !OldMove.IsJumpMove()) )
-        {
-			// see if acceleration direction changed
-			if ( OldMove != None )
-				CompareAccel = Normal(OldMove.Acceleration);
-			else
-				CompareAccel = AccelNorm;
+            while ( LastMove.NextMove != None )
+            {
+                MoveCount++; // ends as the list length - 1
+                AlmostLastMove = LastMove;
+                LastMove = LastMove.NextMove;
+            }
 
-			if ( (LastMove.Acceleration != CompareAccel) && ((normal(LastMove.Acceleration) Dot CompareAccel) < 0.95) )
-				OldMove = LastMove;
-		}
-
-        // MOVE-TRIM: at MaxSavedMoves, free only the oldest moves (as 3374 does at 100) so the
-        // list stays at MaxSavedMoves. GetFreeMoveEx would otherwise clear all of them, including
-        // the move the server's next position check matches, which snaps the player back.
-        // At least 2 are kept, so LastMove, AlmostLastMove and PendingMove stay in the list.
-        if ( bTrimSavedMoves && MoveCount >= MaxSavedMoves && MaxSavedMoves > 1 )      // MOVE-TRIM
-        {                                                                               // MOVE-TRIM
-            for ( MoveCount -= MaxSavedMoves - 1; MoveCount > 0; MoveCount-- )          // MOVE-TRIM
+            if ( bTrimSavedMoves && MaxSavedMoves > 1 )                                 // MOVE-TRIM
             {                                                                           // MOVE-TRIM
-                NewMove = SavedMoves;                                                   // MOVE-TRIM
-                SavedMoves = NewMove.NextMove;                                          // MOVE-TRIM
-                if ( NewMove == OldMove )                                               // MOVE-TRIM
-                    OldMove = None; // cleared below, so no use as the redundant move   // MOVE-TRIM
-                NewMove.Clear();                                                        // MOVE-TRIM
-                NewMove.NextMove = FreeMoves;                                           // MOVE-TRIM
-                FreeMoves = NewMove;                                                    // MOVE-TRIM
+                // MOVE-TRIM: at MaxSavedMoves, free only the oldest moves (as 3374 does at 100) so the
+                // list stays at MaxSavedMoves. GetFreeMoveEx would otherwise clear all of them, including
+                // the move the server's next position check matches, which snaps the player back.
+                // At least 2 are kept, so LastMove, AlmostLastMove and PendingMove stay in the list.
+                if ( MoveCount >= MaxSavedMoves )                                       // MOVE-TRIM
+                {                                                                       // MOVE-TRIM
+                    OldMove = FindOldMove(Normal(NewAccel), bOldMovePawn); // before the trim, as stock // MOVE-TRIM
+                    for ( MoveCount -= MaxSavedMoves - 1; MoveCount > 0; MoveCount-- )  // MOVE-TRIM
+                    {                                                                   // MOVE-TRIM
+                        NewMove = SavedMoves;                                           // MOVE-TRIM
+                        SavedMoves = NewMove.NextMove;                                  // MOVE-TRIM
+                        if ( NewMove == OldMove )                                       // MOVE-TRIM
+                            OldMove = None; // cleared below, so no use as the redundant move // MOVE-TRIM
+                        NewMove.Clear();                                                // MOVE-TRIM
+                        NewMove.NextMove = FreeMoves;                                   // MOVE-TRIM
+                        FreeMoves = NewMove;                                            // MOVE-TRIM
+                    }                                                                   // MOVE-TRIM
+                    MoveCount = MaxSavedMoves - 1;                                      // MOVE-TRIM
+                }                                                                       // MOVE-TRIM
+                else                                                                    // MOVE-TRIM
+                    bFindOldMove = true;                                                // MOVE-TRIM
             }                                                                           // MOVE-TRIM
-        }                                                                               // MOVE-TRIM
+            else                                                                        // MOVE-TRIM
+                OldMove = FindOldMove(Normal(NewAccel), bOldMovePawn); // GetFreeMoveEx may clear the list // MOVE-TRIM
+        }
     }
 
-    // Get a SavedMove actor to store the movement in.
-	NewMove = GetFreeMoveEx();
-	if ( NewMove == None )
-		return;
-	NewMove.SetMoveFor(self, DeltaTime, NewAccel, DoubleClickMove);
+    // Get a SavedMove actor to store the movement in (GetFreeMoveEx when none is free).
+    if ( FreeMoves != None )
+    {
+        NewMove = FreeMoves;
+        FreeMoves = NewMove.NextMove;
+        NewMove.NextMove = None;
+    }
+    else
+    {
+        NewMove = GetFreeMoveEx();
+        if ( NewMove == None )
+            return;
+    }
+
+    // NewMove.SetMoveFor(self, DeltaTime, NewAccel, DoubleClickMove), with its SetInitialPosition(Pawn).
+    // NewAccel itself stays unclamped, as in stock.
+    NewMove.Delta = DeltaTime;
+    if ( VSize(NewAccel) > 3072 )
+        NewMove.Acceleration = 3072 * Normal(NewAccel);
+    else
+        NewMove.Acceleration = NewAccel;
+    if ( Pawn != None )
+    {
+        NewMove.SavedPhysics = Pawn.Physics;
+        NewMove.StartLocation = Pawn.Location;
+        NewMove.StartVelocity = Pawn.Velocity;
+        MoveBase = Pawn.Base;
+        NewMove.StartBase = MoveBase;
+        NewMove.StartFloor = Pawn.Floor;
+        if ( (MoveBase != None) && !MoveBase.bWorldGeometry )
+            NewMove.StartRelativeLocation = Pawn.Location - MoveBase.Location;
+    }
+    NewMove.DoubleClickMove = DoubleClickMove;
+    NewMove.bRun = (bRun > 0);
+    NewMove.bDuck = (bDuck > 0);
+    NewMove.bPressedJump = bPressedJump;
+    NewMove.bDoubleJump = bDoubleJump;
+    NewMove.TimeStamp = Level.TimeSeconds;
 
     // Simulate the movement locally.
     bDoubleJump = false;
-    ProcessMove(NewMove.Delta, NewMove.Acceleration, NewMove.DoubleClickMove, DeltaRot);
+    ProcessMove(DeltaTime, NewMove.Acceleration, DoubleClickMove, DeltaRot);
 
 	// see if the two moves could be combined
 	// Stock only merges walking moves with keys held. This also merges walking with no input
@@ -5765,17 +5805,52 @@ function ReplicateMove
 				bMerge = (PendingMove.Acceleration == vect(0,0,0));
 		}
 	}
+
+    // Stock's test for holding the move back (used below), taken here so the OldMove search can
+    // be skipped on frames that hold it. Nothing that runs before the send writes its inputs.
+    /*
+    // Decide whether to hold off on move
+    if ( (Player.CurrentNetSpeed > 10000) && (GameReplicationInfo != None) && (GameReplicationInfo.PRIArray.Length <= 10) )
+        NetMoveDelta = 0.011;
+    else
+        NetMoveDelta = FMax(0.0222,2 * Level.MoveRepSize/Player.CurrentNetSpeed);
+    */
+    NetMoveDelta = 0.011;
+    if ( RepInfo != None && RepInfo.NetMoveDelta > 0 )
+        NetMoveDelta = RepInfo.NetMoveDelta;
+    bHoldMove = (Level.TimeSeconds - ClientUpdateTime) * Level.TimeDilation * 0.91 < NetMoveDelta;
+
+    // Find OldMove only if this frame may send: a combined or lone move that isn't held, or a pending
+    // move that can't be combined. A turret seat never sends it, and with no physics it stays in the
+    // seat until CallServerMove.
+    if ( bFindOldMove && (!bHoldMove || ((PendingMove != None) && !bMerge))
+        && !((Pawn != None) && (Pawn.Physics == PHYS_None) && (GetStateName() == 'PlayerTurreting')) )
+        OldMove = FindOldMove(Normal(NewAccel), bOldMovePawn);
+
 	if ( bMerge )
 	{
-		Pawn.SetLocation(PendingMove.GetStartLocation());
+		// PendingMove.GetStartLocation()
+		MoveBase = PendingMove.StartBase;
+		if ( (Vehicle(MoveBase) != None) || (Mover(MoveBase) != None) )
+			Pawn.SetLocation(MoveBase.Location + PendingMove.StartRelativeLocation);
+		else
+			Pawn.SetLocation(PendingMove.StartLocation);
 		Pawn.Velocity = PendingMove.StartVelocity;
 		// Stock had a stray ';' after this if (fixed in 3374), so SetBase ran every time.
 		// Skipping it is exact here: SetBase does nothing for an unchanged base on a client.
-		if ( PendingMove.StartBase != Pawn.Base )
-			Pawn.SetBase(PendingMove.StartBase);
+		if ( MoveBase != Pawn.Base )
+			Pawn.SetBase(MoveBase);
 		Pawn.Floor = PendingMove.StartFloor;
 		NewMove.Delta += PendingMove.Delta;
-		NewMove.SetInitialPosition(Pawn);
+		// NewMove.SetInitialPosition(Pawn)
+		NewMove.SavedPhysics = Pawn.Physics;
+		NewMove.StartLocation = Pawn.Location;
+		NewMove.StartVelocity = Pawn.Velocity;
+		MoveBase = Pawn.Base;
+		NewMove.StartBase = MoveBase;
+		NewMove.StartFloor = Pawn.Floor;
+		if ( (MoveBase != None) && !MoveBase.bWorldGeometry )
+			NewMove.StartRelativeLocation = Pawn.Location - MoveBase.Location;
 
 		// remove pending move from move list
 		if ( LastMove == PendingMove )
@@ -5794,6 +5869,7 @@ function ReplicateMove
 				{
 					AlmostLastMove.NextMove = None;
 					LastMove = AlmostLastMove;
+					MoveCount--;
 				}
 			}
 			FreeMoves.Clear();
@@ -5805,27 +5881,38 @@ function ReplicateMove
         Pawn.AutonomousPhysics(NewMove.Delta);
     else
         AutonomousPhysics(DeltaTime);
-    NewMove.PostUpdate(self);
 
+    // NewMove.PostUpdate(self)
+    NewMove.bDoubleJump = bDoubleJump || NewMove.bDoubleJump;
+    if ( Pawn != None )
+    {
+        NewMove.SavedLocation = Pawn.Location;
+        NewMove.SavedVelocity = Pawn.Velocity;
+        MoveBase = Pawn.Base;
+        NewMove.EndBase = MoveBase;
+        if ( (MoveBase != None) && !MoveBase.bWorldGeometry )
+            NewMove.SavedRelativeLocation = Pawn.Location - MoveBase.Location;
+    }
+    NewMove.SetRotation(Rotation);
+
+    // Append it, and remember the list's new end
 	if ( SavedMoves == None )
+	{
 		SavedMoves = NewMove;
+		MoveTailPrev = None;
+		MoveTailLinks = 0;
+	}
 	else
+	{
 		LastMove.NextMove = NewMove;
+		MoveTailPrev = LastMove;
+		MoveTailLinks = MoveCount + 1;
+	}
+	MoveTail = NewMove;
 
 	if ( PendingMove == None )
 	{
-        /*
-		// Decide whether to hold off on move
-		if ( (Player.CurrentNetSpeed > 10000) && (GameReplicationInfo != None) && (GameReplicationInfo.PRIArray.Length <= 10) )
-			NetMoveDelta = 0.011;
-		else
-			NetMoveDelta = FMax(0.0222,2 * Level.MoveRepSize/Player.CurrentNetSpeed);
-        */
-        NetMoveDelta = 0.011;
-        if(RepInfo != None && RepInfo.NetMoveDelta > 0)
-            NetMoveDelta = RepInfo.NetMoveDelta;
-
-		if ( (Level.TimeSeconds - ClientUpdateTime) * Level.TimeDilation * 0.91 < NetMoveDelta )
+		if ( bHoldMove )
 		{
 			PendingMove = NewMove;
 			return;
@@ -5850,9 +5937,22 @@ function ReplicateMove
         // old move important to replicate redundantly
         OldTimeDelta = FMin(255, (Level.TimeSeconds - OldMove.TimeStamp) * 500);
         BuildAccel = 0.05 * OldMove.Acceleration + vect(0.5, 0.5, 0.5);
-        OldAccel = (CompressAccel(BuildAccel.X) << 23)
-                    + (CompressAccel(BuildAccel.Y) << 15)
-                    + (CompressAccel(BuildAccel.Z) << 7);
+        // CompressAccel of each axis: 0..127 as is, -127..-1 as 129..255
+        C = BuildAccel.X;
+        if ( C >= 0 )
+            OldAccel = Min(C, 127) << 23;
+        else
+            OldAccel = (Min(-C, 127) + 128) << 23;
+        C = BuildAccel.Y;
+        if ( C >= 0 )
+            OldAccel += Min(C, 127) << 15;
+        else
+            OldAccel += (Min(-C, 127) + 128) << 15;
+        C = BuildAccel.Z;
+        if ( C >= 0 )
+            OldAccel += Min(C, 127) << 7;
+        else
+            OldAccel += (Min(-C, 127) + 128) << 7;
         if ( OldMove.bRun )
             OldAccel += 64;
         if ( OldMove.bDoubleJump )
@@ -5896,6 +5996,32 @@ function ReplicateMove
         OldAccel
     );
 	PendingMove = None;
+}
+
+// Stock ReplicateMove's search for the move to send again with the next one: the newest jump or
+// dodge move, else the newest move whose acceleration turned more than ~18 degrees from the
+// previous pick (from CompareAccel, the current input, for the first). Same result as stock's
+// walk: IsJumpMove (final) is written out, and the pick's jump flag and normalized acceleration
+// are kept instead of being recomputed for every move.
+final function SavedMove FindOldMove(vector CompareAccel, bool bCheckAccel)
+{
+    local SavedMove M, OldMove;
+
+    for ( M = SavedMoves; M != None; M = M.NextMove )
+    {
+        if ( M.bPressedJump || M.bDoubleJump
+            || ((M.DoubleClickMove != DCLICK_None) && (M.DoubleClickMove != DCLICK_Active) && (M.DoubleClickMove != DCLICK_Done)) )
+        {
+            OldMove = M;
+            bCheckAccel = false; // a picked jump move is only replaced by a newer one
+        }
+        else if ( bCheckAccel && (M.Acceleration != CompareAccel) && ((Normal(M.Acceleration) Dot CompareAccel) < 0.95) )
+        {
+            OldMove = M;
+            CompareAccel = Normal(M.Acceleration);
+        }
+    }
+    return OldMove;
 }
 
 // Whether a move that couldn't be combined may wait instead of going out with
