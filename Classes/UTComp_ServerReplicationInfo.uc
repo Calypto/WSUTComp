@@ -56,6 +56,7 @@ var int PowerCoreScore;
 var int NodeHealBonusPct;
 var bool bNodeHealBonusForLockedNodes;
 var bool bNodeHealBonusForConstructor;
+var bool bFastRadarMap; // FAST-RADAR
 var bool bSilentAdmin;
 var bool bEnableWhitelist;
 var bool bUseWhitelist;
@@ -107,7 +108,7 @@ replication
         bEnableEnhancedNetCodeVoting,bEnableEnhancedNetCode, bEnableWarmupVoting,NewNetUpdateFrequency,PingTweenTime,
         bAllowRestartVoteEvenIfMapVotingIsTurnedOff, MaxMultiDodges, MinNetSpeed, MaxNetSpeed,
         NodeIsolateBonusPct, VehicleHealScore, VehicleDamagePoints, PowerNodeScore, PowerCoreScore, NodeHealBonusPct, 
-        bNodeHealBonusForLockedNodes, bNodeHealBonusForConstructor, bSilentAdmin, bUseDefaultScoreboardColor, 
+        bNodeHealBonusForLockedNodes, bNodeHealBonusForConstructor, bFastRadarMap, bSilentAdmin, bUseDefaultScoreboardColor, // FAST-RADAR
         bEnableWhitelist, bUseWhitelist, WhitelistBanMessage, bDebugLogging,
         bAllowColorWeapons, bDamageIndicator, MaxSavedMoves, bTrimSavedMoves, bClientLinkBeamHits, bEnableEmoticons, bKeepMomentumOnLanding, NetMoveDelta, VehicleUpdateMode, SpectatorUpdateRate,
         MaxResponseTime, bMoveErrorAccumFix, MoveErrorAccumFixValue, SlopeClearance, bLimitTaunts, TauntCount,
@@ -159,6 +160,7 @@ defaultproperties
      PowerCoreScore=5
      NodeHealBonusPct=60
      bNodeHealBonusForConstructor=false
+     bFastRadarMap=True // FAST-RADAR
      bSilentAdmin=true
      bEnableWhitelist=false
      bUseWhitelist=false

@@ -18,6 +18,12 @@ var float RadarWidth, CenterRadarPosX, CenterRadarPosY;
 var float LastCoreCheck;
 var float LastVInfoUpdate;
 
+// FAST-RADAR: UTComp_DrawRadarMapFast's GetConsoleFont result and what it was made for
+var Font FastRadarFont;                 // FAST-RADAR
+var float FastRadarFontClipX;           // FAST-RADAR
+var int FastRadarFontSize;              // FAST-RADAR
+var string FastRadarFontOverride;       // FAST-RADAR
+
 #include Classes\Include\_HudCommon.uci
 
 simulated event PostBeginPlay() {
@@ -513,6 +519,435 @@ simulated function UTComp_DrawRadarMap(Canvas C, float CenterPosX, float CenterP
 }
 
 
+// FAST-RADAR: UTComp_DrawRadarMap with the per-node and per-link helper calls written out in place
+// (MutUTComp.bFastRadarMap). It draws exactly the same: the same expressions in the same order,
+// the same draw order and the same final canvas color. Written out from stock ONSHUDOnslaught /
+// ONSPowerCore / PowerLink: DrawHealthBar, UpdateHUDLocation, PowerLink.Render,
+// PowerCoreAttackable, DrawAttackIcon, DrawCoreIcon, DrawNodeIcon and DrawNodeLabel. HasHealthBar
+// and PoweredBy stay calls: node classes in maps override them (OnslaughtSpecials ONSPowerNodeSpecial).
+// The camera is fetched once instead of per health bar: the HUD's calls are same-tick
+// PlayerCalcView cache hits, so every call returned the same values. Canvas.SetPos and
+// MakeColor are script functions that only set CurX/CurY and a color, so those are set directly.
+simulated function UTComp_DrawRadarMapFast(Canvas C, float CenterPosX, float CenterPosY, float RadarWidth, bool bShowDisabledNodes, bool bIsTab) // FAST-RADAR
+{                                                                                           // FAST-RADAR
+	local float PlayerIconSize, CoreIconSize, MapScale, MapRadarWidth, RadarScaleFactor;    // FAST-RADAR
+	local vector HUDLocation;                                                               // FAST-RADAR
+	local FinalBlend PlayerIcon;                                                            // FAST-RADAR
+	local Actor A;                                                                          // FAST-RADAR
+	local ONSPowerCore CurCore;                                                             // FAST-RADAR
+	local int i, Num, TensPlace;                                                            // FAST-RADAR
+	local plane SavedModulation;                                                            // FAST-RADAR
+	// health bars                                                                          // FAST-RADAR
+	local byte HealthBarState;  // 0 not checked yet, 1 draw, 2 a menu is open              // FAST-RADAR
+	local vector CameraLocation, CamDir, TargetLocation, HBScreenPos;                       // FAST-RADAR
+	local rotator CameraRotation;                                                           // FAST-RADAR
+	local float HealthPct;                                                                  // FAST-RADAR
+	local color OldDrawColor;                                                               // FAST-RADAR
+	local bool bDrawBar;                                                                    // FAST-RADAR
+	// links                                                                                // FAST-RADAR
+	local PowerLink Link;                                                                   // FAST-RADAR
+	local byte Stage0, Stage1;                                                              // FAST-RADAR
+	local color Color0, Color1, LineColor;                                                  // FAST-RADAR
+	// node icons and labels                                                                // FAST-RADAR
+	local bool bHaveTeam, bAttackable;                                                      // FAST-RADAR
+	local byte OwnTeam, OtherTeam, Stage;                                                   // FAST-RADAR
+	local float NodeAttackSize, CoreAttackSize, AttackIconSize;                             // FAST-RADAR
+	local float Size075, Half075, Size175, Half175, Size2, Half2, Size3, Half3;             // FAST-RADAR
+	local float LabelOffset, TensOffset, X, Y, U, V, UL, VL;                                // FAST-RADAR
+	local float HX, HY, Xm1, Xp1, Ym1, Yp1;                                                 // FAST-RADAR
+	local color HoldColor, SeveredColor, AttackColor, Black, Yellow;                       // FAST-RADAR
+	local Material DigitTex;                                                                // FAST-RADAR
+
+	SavedModulation = C.ColorModulate;
+
+	C.ColorModulate.X = 1;
+	C.ColorModulate.Y = 1;
+	C.ColorModulate.Z = 1;
+	C.ColorModulate.W = 1;
+
+	// Make sure that the canvas style is alpha
+	C.Style = ERenderStyle.STY_Alpha;
+
+	MapRadarWidth = RadarWidth;
+    if (PawnOwner != None)
+    {
+        MapCenter.X = 0.0;
+        MapCenter.Y = 0.0;
+    }
+    else
+        MapCenter = vect(0,0,0);
+
+	HUDLocation.X = RadarWidth;
+	HUDLocation.Y = RadarRange;
+	HUDLocation.Z = RadarTrans;
+
+	DrawMapImage( C, Level.RadarMapImage, CenterPosX, CenterPosY, MapCenter.X, MapCenter.Y, HUDLocation );
+
+	if (Node == None)
+		return;
+
+	// Health bars (DrawHealthBar) and each node's radar position (UpdateHUDLocation) in one pass.
+	// HUDLocation is only read by the links and icons below.
+	RadarScaleFactor = RadarWidth/RadarRange;                                               // FAST-RADAR
+	CurCore = Node;
+	do
+	{
+		CurCore.HUDLocation.X = CenterPosX + (CurCore.Location.X - MapCenter.X) * RadarScaleFactor; // FAST-RADAR
+		CurCore.HUDLocation.Y = CenterPosY + (CurCore.Location.Y - MapCenter.Y) * RadarScaleFactor; // FAST-RADAR
+
+		if ( CurCore.HasHealthBar() )
+		{
+			// DrawHealthBar's menu check and camera, once per frame, on the first bar
+			if (HealthBarState == 0)                                                        // FAST-RADAR
+			{                                                                               // FAST-RADAR
+				if (PlayerOwner.Player.GUIController.bActive)                               // FAST-RADAR
+					HealthBarState = 2;                                                     // FAST-RADAR
+				else                                                                        // FAST-RADAR
+				{                                                                           // FAST-RADAR
+					HealthBarState = 1;                                                     // FAST-RADAR
+					C.GetCameraLocation(CameraLocation, CameraRotation);                    // FAST-RADAR
+					CamDir = vector(CameraRotation);                                        // FAST-RADAR
+				}                                                                           // FAST-RADAR
+			}                                                                               // FAST-RADAR
+
+			if (HealthBarState == 1)                                                        // FAST-RADAR
+			{                                                                               // FAST-RADAR
+				TargetLocation = CurCore.Location + vect(0,0,1) * HealthBarPosition;        // FAST-RADAR
+				if (VSize(TargetLocation - CameraLocation) <= HealthBarViewDist)            // FAST-RADAR
+				{                                                                           // FAST-RADAR
+					bDrawBar = true;                                                        // FAST-RADAR
+					HBScreenPos = C.WorldToScreen(TargetLocation);                          // FAST-RADAR
+					if ((TargetLocation - CameraLocation) dot CamDir < 0 || HBScreenPos.X <= 0 || HBScreenPos.X >= C.SizeX || HBScreenPos.Y <= 0 || HBScreenPos.Y >= C.SizeY) // FAST-RADAR
+					{                                                                       // FAST-RADAR
+						TargetLocation = CurCore.Location + vect(0,0,1) * CurCore.CollisionHeight; // FAST-RADAR
+						if ((TargetLocation - CameraLocation) dot CamDir < 0)               // FAST-RADAR
+							bDrawBar = false;                                               // FAST-RADAR
+						else                                                                // FAST-RADAR
+						{                                                                   // FAST-RADAR
+							HBScreenPos = C.WorldToScreen(TargetLocation);                  // FAST-RADAR
+							if (HBScreenPos.X <= 0 || HBScreenPos.X >= C.ClipX || HBScreenPos.Y <= 0 || HBScreenPos.Y >= C.ClipY) // FAST-RADAR
+								bDrawBar = false;                                           // FAST-RADAR
+						}                                                                   // FAST-RADAR
+					}                                                                       // FAST-RADAR
+
+					if (bDrawBar && FastTrace(TargetLocation, CameraLocation))              // FAST-RADAR
+					{                                                                       // FAST-RADAR
+						OldDrawColor = C.DrawColor;                                         // FAST-RADAR
+						C.DrawColor = WhiteColor;                                           // FAST-RADAR
+						C.CurX = HBScreenPos.X - HealthBarWidth * 0.5; C.CurY = HBScreenPos.Y;      // FAST-RADAR
+						C.DrawTileStretched(HealthBarBackMat, HealthBarWidth, HealthBarHeight); // FAST-RADAR
+
+						HealthPct = 1.0f * CurCore.Health / CurCore.DamageCapacity;         // FAST-RADAR
+						if (HealthPct < 0.35)                                               // FAST-RADAR
+							C.DrawColor = RedColor;                                         // FAST-RADAR
+						else if (HealthPct < 0.70)                                          // FAST-RADAR
+							C.DrawColor = GoldColor;                                        // FAST-RADAR
+						else                                                                // FAST-RADAR
+							C.DrawColor = GreenColor;                                       // FAST-RADAR
+
+						C.CurX = HBScreenPos.X - HealthBarWidth * 0.5; C.CurY = HBScreenPos.Y;      // FAST-RADAR
+						C.DrawTileStretched(HealthBarMat, HealthBarWidth * HealthPct, HealthBarHeight); // FAST-RADAR
+						C.DrawColor = OldDrawColor;                                         // FAST-RADAR
+					}                                                                       // FAST-RADAR
+				}                                                                           // FAST-RADAR
+			}                                                                               // FAST-RADAR
+		}
+
+		CurCore = CurCore.NextCore;
+	} until ( CurCore == None || CurCore == Node );
+
+	CoreIconSize = IconScale * 16 * C.ClipX * HUDScale/1600;
+	PlayerIconSize = CoreIconSize * 1.5;
+    MapScale = MapRadarWidth/RadarRange;
+
+	// GetConsoleFont reads only these, so its result is kept until one changes
+	if (FastRadarFont == None || C.ClipX != FastRadarFontClipX || default.ConsoleFontSize != FastRadarFontSize // FAST-RADAR
+		|| default.OverrideConsoleFontName != FastRadarFontOverride)                       // FAST-RADAR
+	{                                                                                       // FAST-RADAR
+		FastRadarFont = GetConsoleFont(C);                                                  // FAST-RADAR
+		FastRadarFontClipX = C.ClipX;                                                       // FAST-RADAR
+		FastRadarFontSize = default.ConsoleFontSize;                                        // FAST-RADAR
+		FastRadarFontOverride = default.OverrideConsoleFontName;                            // FAST-RADAR
+	}                                                                                       // FAST-RADAR
+    C.Font = FastRadarFont;                                                                 // FAST-RADAR
+
+	// PowerLink.Render, written out. Its quirks are kept: the && / || precedence in the
+	// disabled-node test and Nodes[0] (not Nodes[1]) in the second Stage == 5 test.
+	for ( i = 0; i < PowerLinks.Length; i++ )
+	{
+		Link = PowerLinks[i];                                                               // FAST-RADAR
+		if (Link == None || Link.Nodes[0].Node == None || Link.Nodes[1].Node == None)       // FAST-RADAR
+			continue;                                                                       // FAST-RADAR
+
+		Stage0 = Link.Nodes[0].Stage;                                                       // FAST-RADAR
+		Stage1 = Link.Nodes[1].Stage;                                                       // FAST-RADAR
+		if (!bShowDisabledNodes && Stage0 == 255 || Stage1 == 255)                          // FAST-RADAR
+			continue;                                                                       // FAST-RADAR
+
+		Color0 = Link.LinkColor[Link.Nodes[0].Team];                                        // FAST-RADAR
+		Color1 = Link.LinkColor[Link.Nodes[1].Team];                                        // FAST-RADAR
+
+		if (Stage0 == 4 && Stage1 == 0)                                                     // FAST-RADAR
+			LineColor = Color1;                                                             // FAST-RADAR
+		else if (Stage1 == 4 && Stage0 == 0)                                                // FAST-RADAR
+			LineColor = Color0;                                                             // FAST-RADAR
+		else                                                                                // FAST-RADAR
+		{                                                                                   // FAST-RADAR
+			if (Stage0 == 2 || Stage0 == 5)                                                 // FAST-RADAR
+			{                                                                               // FAST-RADAR
+				Color0 = Color0 * ColorPercent;                                             // FAST-RADAR
+				Color1 = Color1 * (1.0 - ColorPercent);                                     // FAST-RADAR
+			}                                                                               // FAST-RADAR
+			else if (Stage1 == 2 || Stage0 == 5)                                            // FAST-RADAR
+			{                                                                               // FAST-RADAR
+				Color0 = Color0 * (1.0 - ColorPercent);                                     // FAST-RADAR
+				Color1 = Color1 * ColorPercent;                                             // FAST-RADAR
+			}                                                                               // FAST-RADAR
+			LineColor = Color0 + Color1;                                                    // FAST-RADAR
+		}                                                                                   // FAST-RADAR
+
+		class'HUD'.static.StaticDrawCanvasLine(C,                                          // FAST-RADAR
+			Link.Nodes[0].Node.HUDLocation.X, Link.Nodes[0].Node.HUDLocation.Y,             // FAST-RADAR
+			Link.Nodes[1].Node.HUDLocation.X, Link.Nodes[1].Node.HUDLocation.Y,             // FAST-RADAR
+			LineColor);                                                                     // FAST-RADAR
+	}
+
+	// Values the icon and label helpers worked out for every node, once per frame. Each size
+	// is the same expression the helper used, so it gives the same float.
+	bHaveTeam = PawnOwnerPRI != None && PawnOwnerPRI.Team != None;                         // FAST-RADAR
+	if (bHaveTeam)                                                                          // FAST-RADAR
+	{                                                                                       // FAST-RADAR
+		OwnTeam = PawnOwnerPRI.Team.TeamIndex;                                              // FAST-RADAR
+		if (OwnTeam == 0)                                                                   // FAST-RADAR
+			OtherTeam = 1;                                                                  // FAST-RADAR
+		else                                                                                // FAST-RADAR
+			OtherTeam = 0;                                                                  // FAST-RADAR
+	}                                                                                       // FAST-RADAR
+	NodeAttackSize = CoreIconSize * (2.5 + 1.5 * ColorPercent);                             // FAST-RADAR
+	CoreAttackSize = (2.0 * IconScale * 16 * C.ClipX * HUDScale/1600) * (2.5 + 1.5 * ColorPercent); // FAST-RADAR
+	SeveredColor = default.SeveredColorA * ColorPercent + default.SeveredColorB * (1.0 - ColorPercent); // FAST-RADAR
+	AttackColor = default.AttackColorA * ColorPercent + default.AttackColorB * (1.0 - ColorPercent);   // FAST-RADAR
+	Size075 = CoreIconSize * 0.75;                                                          // FAST-RADAR
+	Half075 = CoreIconSize * 0.75 * 0.5;                                                    // FAST-RADAR
+	Size175 = CoreIconSize * 1.75;                                                          // FAST-RADAR
+	Half175 = CoreIconSize * 1.75 * 0.5;                                                    // FAST-RADAR
+	Size2 = CoreIconSize * 2.0;                                                             // FAST-RADAR
+	Half2 = CoreIconSize * 2.0 * 0.5;                                                       // FAST-RADAR
+	Size3 = CoreIconSize * 3.0;                                                             // FAST-RADAR
+	Half3 = CoreIconSize * 3.0 * 0.5;                                                       // FAST-RADAR
+	LabelOffset = CoreIconSize * 1.5;                                                       // FAST-RADAR
+	TensOffset = 1.5 * CoreIconSize * 1.5;                                                  // FAST-RADAR
+	DigitTex = DigitsBig.DigitTexture;                                                      // FAST-RADAR
+	UL = DigitsBig.TextureCoords[0].X2;                                                     // FAST-RADAR
+	VL = DigitsBig.TextureCoords[0].Y2;                                                     // FAST-RADAR
+	Black.A = 255;                                                                          // FAST-RADAR
+	Yellow.R = 255;                                                                         // FAST-RADAR
+	Yellow.G = 255;                                                                         // FAST-RADAR
+	Yellow.A = 255;                                                                         // FAST-RADAR
+
+	CurCore = Node;
+	do
+	{
+		if (!bShowDisabledNodes && (CurCore.CoreStage == 255 || CurCore.PowerLinks.Length == 0))	//hide unused powernodes
+		{
+			if (PlayerOwner==none || !PlayerOwner.bDemoOwner)
+			{
+				CurCore = CurCore.NextCore;
+				continue;
+			}
+		}
+
+		C.DrawColor = LinkColor[CurCore.DefenderTeamIndex];
+		HX = CurCore.HUDLocation.X;                                                         // FAST-RADAR
+		HY = CurCore.HUDLocation.Y;                                                         // FAST-RADAR
+
+		// Draw appropriate icon to represent the current state of this node (DrawAttackIcon)
+	    if (CurCore.bUnderAttack || (CurCore.CoreStage == 0 && CurCore.bSevered))
+	    {                                                                                   // FAST-RADAR
+			if (CurCore.bFinalCore)                                                         // FAST-RADAR
+				AttackIconSize = CoreAttackSize;                                            // FAST-RADAR
+			else                                                                            // FAST-RADAR
+				AttackIconSize = NodeAttackSize;                                            // FAST-RADAR
+			HoldColor = C.DrawColor;                                                        // FAST-RADAR
+			if (CurCore.bSevered && CurCore.CoreStage == 0)                                 // FAST-RADAR
+				C.DrawColor = SeveredColor;                                                 // FAST-RADAR
+			else                                                                            // FAST-RADAR
+				C.DrawColor = AttackColor;                                                  // FAST-RADAR
+			C.CurX = HX - AttackIconSize * 0.5; C.CurY = HY - AttackIconSize * 0.5; // FAST-RADAR
+			C.DrawTile(Material'NewHUDIcons', AttackIconSize, AttackIconSize, 0, 64, 64, 64); // FAST-RADAR
+			C.DrawColor = HoldColor;                                                        // FAST-RADAR
+	    }                                                                                   // FAST-RADAR
+
+		// PowerCoreAttackable
+		bAttackable = false;                                                                // FAST-RADAR
+		if (bHaveTeam)                                                                      // FAST-RADAR
+		{                                                                                   // FAST-RADAR
+			if (CurCore.DefenderTeamIndex != OwnTeam)                                       // FAST-RADAR
+				bAttackable = CurCore.PoweredBy(OwnTeam);                                   // FAST-RADAR
+			else                                                                            // FAST-RADAR
+				bAttackable = CurCore.PoweredBy(OtherTeam);                                 // FAST-RADAR
+		}                                                                                   // FAST-RADAR
+
+		if (CurCore.bFinalCore)
+		{                                                                                   // FAST-RADAR
+			// DrawCoreIcon
+			C.CurX = HX - Half3; C.CurY = HY - Half3;         // FAST-RADAR
+			if (bAttackable)                                                                // FAST-RADAR
+				C.DrawColor = C.DrawColor * ColorPercent + (C.DrawColor * 0.5) * (1.0 - ColorPercent); // FAST-RADAR
+			C.DrawTile(Material'NewHUDIcons', Size3, Size3, 64, 0, 64, 64);                 // FAST-RADAR
+		}                                                                                   // FAST-RADAR
+		else
+		{
+			// DrawNodeIcon
+			Stage = CurCore.CoreStage;                                                      // FAST-RADAR
+			if (Stage == 4 || Stage == 1)                                                   // FAST-RADAR
+			{                                                                               // FAST-RADAR
+				if (bAttackable)                                                            // FAST-RADAR
+				{                                                                           // FAST-RADAR
+					C.CurX = HX - Half075; C.CurY = HY - Half075; // FAST-RADAR
+					C.DrawTile(Material'NewHUDIcons', Size075, Size075, 0, 0, 32, 32);      // FAST-RADAR
+				}                                                                           // FAST-RADAR
+				else                                                                        // FAST-RADAR
+				{                                                                           // FAST-RADAR
+					C.CurX = HX - Half175; C.CurY = HY - Half175; // FAST-RADAR
+					C.DrawTile(Material'NewHUDIcons', Size175, Size175, 0, 32, 32, 32);     // FAST-RADAR
+				}                                                                           // FAST-RADAR
+			}                                                                               // FAST-RADAR
+			else                                                                            // FAST-RADAR
+			{                                                                               // FAST-RADAR
+				if (Stage != 0)                                                             // FAST-RADAR
+					C.DrawColor = C.DrawColor * ColorPercent + default.LinkColor[2] * (1.0 - ColorPercent); // FAST-RADAR
+				if (bAttackable)                                                            // FAST-RADAR
+				{                                                                           // FAST-RADAR
+					C.CurX = HX - Half2; C.CurY = HY - Half2; // FAST-RADAR
+					C.DrawTile(Material'NewHUDIcons', Size2, Size2, 32, 0, 32, 32);         // FAST-RADAR
+				}                                                                           // FAST-RADAR
+				else                                                                        // FAST-RADAR
+				{                                                                           // FAST-RADAR
+					C.CurX = HX - Half175; C.CurY = HY - Half175; // FAST-RADAR
+					C.DrawTile(Material'NewHUDIcons', Size175, Size175, 0, 32, 32, 32);     // FAST-RADAR
+				}                                                                           // FAST-RADAR
+			}                                                                               // FAST-RADAR
+
+			// DrawNodeLabel: a black 3x3 outline (all 9 tiles kept, the overlap sets how dark
+			// it blends), then the yellow digit; the tens digit first for 10-99. Both digits
+			// share the rows, and DrawTile only moves CurX (CurX += XL + SpaceX in
+			// UCanvas::execDrawTile), so CurY is set once per row.
+			Num = CurCore.NodeNum;                                                                // FAST-RADAR
+			if (Num < 100)                                                                        // FAST-RADAR
+			{                                                                                     // FAST-RADAR
+				Y = HY - LabelOffset;                                                                // FAST-RADAR
+				Ym1 = Y - 1;                                                                         // FAST-RADAR
+				Yp1 = Y + 1;                                                                         // FAST-RADAR
+				if (Num > 9)                                                                         // FAST-RADAR
+				{                                                                                    // FAST-RADAR
+					TensPlace = Num / 10;                                                               // FAST-RADAR
+					Num = Num - (TensPlace * 10);                                                       // FAST-RADAR
+					X = HX - TensOffset;                                                                // FAST-RADAR
+					Xm1 = X - 1;                                                                        // FAST-RADAR
+					Xp1 = X + 1;                                                                        // FAST-RADAR
+					U = DigitsBig.TextureCoords[TensPlace].X1;                                          // FAST-RADAR
+					V = DigitsBig.TextureCoords[TensPlace].Y1;                                          // FAST-RADAR
+					C.DrawColor = Black;                                                                // FAST-RADAR
+					C.CurY = Ym1;                                                                       // FAST-RADAR
+					C.CurX = Xm1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);       // FAST-RADAR
+					C.CurX = X;   C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);       // FAST-RADAR
+					C.CurX = Xp1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);       // FAST-RADAR
+					C.CurY = Y;                                                                         // FAST-RADAR
+					C.CurX = Xm1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);       // FAST-RADAR
+					C.CurX = X;   C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);       // FAST-RADAR
+					C.CurX = Xp1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);       // FAST-RADAR
+					C.CurY = Yp1;                                                                       // FAST-RADAR
+					C.CurX = Xm1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);       // FAST-RADAR
+					C.CurX = X;   C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);       // FAST-RADAR
+					C.CurX = Xp1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);       // FAST-RADAR
+					C.DrawColor = Yellow;                                                               // FAST-RADAR
+					C.CurY = Y;                                                                         // FAST-RADAR
+					C.CurX = X;   C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);       // FAST-RADAR
+				}                                                                                    // FAST-RADAR
+
+				X = HX - LabelOffset;                                                                // FAST-RADAR
+				Xm1 = X - 1;                                                                         // FAST-RADAR
+				Xp1 = X + 1;                                                                         // FAST-RADAR
+				U = DigitsBig.TextureCoords[Num].X1;                                                 // FAST-RADAR
+				V = DigitsBig.TextureCoords[Num].Y1;                                                 // FAST-RADAR
+				C.DrawColor = Black;                                                                 // FAST-RADAR
+				C.CurY = Ym1;                                                                        // FAST-RADAR
+				C.CurX = Xm1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);        // FAST-RADAR
+				C.CurX = X;   C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);        // FAST-RADAR
+				C.CurX = Xp1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);        // FAST-RADAR
+				C.CurY = Y;                                                                          // FAST-RADAR
+				C.CurX = Xm1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);        // FAST-RADAR
+				C.CurX = X;   C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);        // FAST-RADAR
+				C.CurX = Xp1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);        // FAST-RADAR
+				C.CurY = Yp1;                                                                        // FAST-RADAR
+				C.CurX = Xm1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);        // FAST-RADAR
+				C.CurX = X;   C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);        // FAST-RADAR
+				C.CurX = Xp1; C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);        // FAST-RADAR
+				C.DrawColor = Yellow;                                                                // FAST-RADAR
+				C.CurY = Y;                                                                          // FAST-RADAR
+				C.CurX = X;   C.DrawTile(DigitTex, CoreIconSize, CoreIconSize, U, V, UL, VL);        // FAST-RADAR
+			}                                                                                     // FAST-RADAR
+		}
+
+		CurCore = CurCore.NextCore;
+
+	} until ( CurCore == None || CurCore == Node );
+
+    // Draw PlayerIcon
+    if (PawnOwner != None)
+    	A = PawnOwner;
+    else if (PlayerOwner.IsInState('Spectating'))
+        A = PlayerOwner;
+    else if (PlayerOwner.Pawn != None)
+    	A = PlayerOwner.Pawn;
+
+    if (A != None)
+    {
+    	PlayerIcon = FinalBlend'CurrentPlayerIconFinal';
+    	TexRotator(PlayerIcon.Material).Rotation.Yaw = -A.Rotation.Yaw - 16384;
+        HUDLocation = A.Location - MapCenter;
+        HUDLocation.Z = 0;
+    	if (HUDLocation.X < (RadarRange * 0.95) && HUDLocation.Y < (RadarRange * 0.95))
+    	{
+        	C.CurX = CenterPosX + HUDLocation.X * MapScale - PlayerIconSize * 0.5;          // FAST-RADAR
+        	C.CurY = CenterPosY + HUDLocation.Y * MapScale - PlayerIconSize * 0.5;          // FAST-RADAR
+
+            C.DrawColor.R = 40;                                                             // FAST-RADAR
+            C.DrawColor.G = 255;                                                            // FAST-RADAR
+            C.DrawColor.B = 40;                                                             // FAST-RADAR
+            C.DrawColor.A = 255;                                                            // FAST-RADAR
+            C.DrawTile(PlayerIcon, PlayerIconSize, PlayerIconSize, 0, 0, 64, 64);
+        }
+    }
+
+    if(!bIsTab)
+    {
+        UTComp_DrawRadarMapPawns(C, CenterPosX, CenterPosY, RadarWidth, RadarRange, RadarTrans, HUDScale, IconScale);
+    }
+
+    // Draw Border
+    C.DrawColor.R = 200;                                                                    // FAST-RADAR
+    C.DrawColor.G = 200;                                                                    // FAST-RADAR
+    C.DrawColor.B = 200;                                                                    // FAST-RADAR
+    C.DrawColor.A = 255;                                                                    // FAST-RADAR
+	C.CurX = CenterPosX - RadarWidth;                                                       // FAST-RADAR
+	C.CurY = CenterPosY - RadarWidth;                                                       // FAST-RADAR
+	C.DrawTile(BorderMat,
+               RadarWidth * 2.0,
+               RadarWidth * 2.0,
+               0,
+               0,
+               256,
+               256);
+
+    if(bIsTab)
+        DrawRadarMapVehicles(C, CenterPosX, CenterPosY, RadarWidth, bShowDisabledNodes);
+
+    C.ColorModulate = SavedModulation;
+}                                                                                           // FAST-RADAR
+
+
 simulated function Actor LocateSpawnArea(float PosX, float PosY, float RadarWidth)
 {
 	local float WorldToMapScaleFactor, Distance, LowestDistance;
@@ -595,7 +1030,10 @@ simulated function ShowTeamScorePassC(Canvas C)
         RWidth = 0.5 * RadarScale * HUDScale * C.ClipX;
         CRadarPosX = (RadarPosX * C.ClipX) - RWidth;
         CRadarPosY = (RadarPosY * C.ClipY) + RWidth;
-        UTComp_DrawRadarMap(C, CRadarPosX, CRadarPosY, RWidth, false, false);
+        if (BS_xPlayer(PlayerOwner) != None && BS_xPlayer(PlayerOwner).RepInfo != None && BS_xPlayer(PlayerOwner).RepInfo.bFastRadarMap) // FAST-RADAR
+            UTComp_DrawRadarMapFast(C, CRadarPosX, CRadarPosY, RWidth, false, false); // FAST-RADAR
+        else                                                                // FAST-RADAR
+            UTComp_DrawRadarMap(C, CRadarPosX, CRadarPosY, RWidth, false, false);
     }
 }
 

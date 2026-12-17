@@ -313,7 +313,10 @@ function bool DrawMap(Canvas C)
 	HS = ONSHUD.HudScale;
 	ONSHUD.HudScale = 1.0;
 	//ONSHUD.ONSPlusDrawRadarMap(C, OnslaughtMapCenterX, OnslaughtMapCenterY, OnslaughtMapRadius, false, true);
-	ONSHUD.UTComp_DrawRadarMap(C, OnslaughtMapCenterX, OnslaughtMapCenterY, OnslaughtMapRadius, false, true);
+	if (BS_xPlayer(PC) != None && BS_xPlayer(PC).RepInfo != None && BS_xPlayer(PC).RepInfo.bFastRadarMap) // FAST-RADAR
+		ONSHUD.UTComp_DrawRadarMapFast(C, OnslaughtMapCenterX, OnslaughtMapCenterY, OnslaughtMapRadius, false, true); // FAST-RADAR
+	else                                                                    // FAST-RADAR
+		ONSHUD.UTComp_DrawRadarMap(C, OnslaughtMapCenterX, OnslaughtMapCenterY, OnslaughtMapRadius, false, true);
 	ONSHUD.HudScale = HS;
 
 	if (Core != None)

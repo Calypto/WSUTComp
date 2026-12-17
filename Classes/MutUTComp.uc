@@ -77,6 +77,7 @@ var config int PowerNodeScore;
 var config int NodeHealBonusPct;
 var config bool bNodeHealBonusForLockedNodes;
 var config bool bNodeHealBonusForConstructor;
+var config bool bFastRadarMap; // FAST-RADAR
 
 var config int NewNetUpdateFrequency;
 var config float PingTweenTime;
@@ -1129,6 +1130,7 @@ function SpawnReplicationClass()
     RepInfo.NodeHealBonusPct=NodeHealBonusPct;
     RepInfo.bNodeHealBonusForLockedNodes = bNodeHealBonusForLockedNodes;
     RepInfo.bNodeHealBonusForConstructor = bNodeHealBonusForConstructor;
+    RepInfo.bFastRadarMap = bFastRadarMap; // FAST-RADAR
     RepInfo.bSilentAdmin=bSilentAdmin;
     RepInfo.bEnableWhitelist=bEnableWhitelist;
     RepInfo.bUseWhitelist=bUseWhitelist;
@@ -2063,6 +2065,7 @@ static function FillPlayInfo (PlayInfo PlayInfo)
     PlayInfo.AddSetting("UTComp ONS", "NodeHealBonusPct", "Node Heal Bonus Pct (60)", security, weight, "Text","0;0.0:1000",,False,False);
     PlayInfo.AddSetting("UTComp ONS", "bNodeHealBonusForLockedNodes", "Receive Node Heal Bonus For Locked Nodes", security, weight,"Check");
     PlayInfo.AddSetting("UTComp ONS", "bNodeHealBonusForConstructor", "Player That Started Node Receives Node Heal Bonus", security, weight,"Check");
+    PlayInfo.AddSetting("UTComp ONS", "bFastRadarMap", "Faster ONS radar map", security, weight,"Check"); // FAST-RADAR
 
     weight++;
     PlayInfo.AddSetting("UTComp Movement", "bKeepMomentumOnLanding", "UTComp style gliding movement", security, weight,"Check");
@@ -2154,6 +2157,7 @@ static event string GetDescriptionText(string PropName)
         case "NodeHealBonusPct": return "Node Heal Bonus Pct (60)";
         case "bNodeHealBonusForLockedNodes": return "Receive Node Heal Bonus For Locked Nodes";
         case "bNodeHealBonusForConstructor": return "Player That Started Node Receives Node Heal Bonus";
+        case "bFastRadarMap": return "Clients draw the Onslaught minimap and the ESC map with far fewer script calls. Looks exactly the same. Off: the original drawing code. Changes apply from the next map. (default on)"; // FAST-RADAR
 
         case "bKeepMomentumOnLanding": return "UTComp style gliding movement";
         case "NetMoveDelta": return "How often clients send move updates, lower is faster (default 0.011)";
@@ -2408,6 +2412,7 @@ defaultproperties
      NodeHealBonusPct=60
      bNodeHealBonusForLockedNodes=false
      bNodeHealBonusForConstructor=false
+     bFastRadarMap=True // FAST-RADAR
      bDebugLogging = false
 
 
