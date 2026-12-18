@@ -24,6 +24,10 @@ var float FastRadarFontClipX;           // FAST-RADAR
 var int FastRadarFontSize;              // FAST-RADAR
 var string FastRadarFontOverride;       // FAST-RADAR
 
+// The stock radar settings (see SyncRadarSettings) as they were at the last sync
+var config bool bStockRadarSynced;
+var config float StockRadarScale, StockRadarTrans, StockIconScale, StockRadarPosX, StockRadarPosY;
+
 #include Classes\Include\_HudCommon.uci
 
 simulated event PostBeginPlay() {
@@ -34,7 +38,51 @@ simulated event PostBeginPlay() {
     if (HUDSettings == none)
         Warn(self@"HUDSettings object not found!");
 
+    SyncRadarSettings();
     SaveConfig();
+}
+
+// RadarScale, RadarTrans, IconScale, RadarPosX and RadarPosY are per-class config: this HUD
+// keeps them in WSUTComp.ini, while the stock Onslaught HUD settings menu saves them to the
+// stock ONSHUDOnslaught section (User.ini) outside a match, and to this HUD's section during
+// one. Keep the two the same, whichever was changed last: the Stock* copies hold the stock
+// values from the last sync, so a difference there means they were changed outside a match.
+// Changes made during a match reach the stock section when the next HUD spawns.
+simulated function SyncRadarSettings()
+{
+    local class<ONSHUDOnslaught> Stock;
+
+    Stock = class'ONSHUDOnslaught';
+    if (!bStockRadarSynced || Stock.default.RadarScale != StockRadarScale || Stock.default.RadarTrans != StockRadarTrans
+        || Stock.default.IconScale != StockIconScale || Stock.default.RadarPosX != StockRadarPosX || Stock.default.RadarPosY != StockRadarPosY)
+    {
+        // first run, or changed outside a match: use the stock settings
+        RadarScale = Stock.default.RadarScale;
+        RadarTrans = Stock.default.RadarTrans;
+        IconScale = Stock.default.IconScale;
+        RadarPosX = Stock.default.RadarPosX;
+        RadarPosY = Stock.default.RadarPosY;
+    }
+    else if (RadarScale != StockRadarScale || RadarTrans != StockRadarTrans || IconScale != StockIconScale
+        || RadarPosX != StockRadarPosX || RadarPosY != StockRadarPosY)
+    {
+        // changed during a match: save them as the stock settings too
+        Stock.default.RadarScale = RadarScale;
+        Stock.default.RadarTrans = RadarTrans;
+        Stock.default.IconScale = IconScale;
+        Stock.default.RadarPosX = RadarPosX;
+        Stock.default.RadarPosY = RadarPosY;
+        Stock.static.StaticSaveConfig();
+    }
+    else
+        return; // already the same
+
+    bStockRadarSynced = true;
+    StockRadarScale = Stock.default.RadarScale;
+    StockRadarTrans = Stock.default.RadarTrans;
+    StockIconScale = Stock.default.IconScale;
+    StockRadarPosX = Stock.default.RadarPosX;
+    StockRadarPosY = Stock.default.RadarPosY;
 }
 
 exec function NextStats()
