@@ -1219,34 +1219,34 @@ simulated function material MakeBrightPurpleSkin(material SkinToChange)
 
 
 
+// The local PC's PlayerReplicationInfo can still be None (it replicates a little after the
+// PC, e.g. right after joining): then the result is team based (blue), and the skins are
+// redone once it arrives, because the viewer team (255 until then) changes.
 simulated function bool PawnIsEnemyOrBlue(bool bEnemyBased)
 {
-   local int LocalPlayerTeamNum;
    local int PawnTeamNum;
    local Pawn P;
 
    if(LocalPC==None)
        LocalPC=Level.GetLocalPlayerController();
-   LocalPlayerTeamNum=LocalPC.GetTeamNum();
    PawnTeamNum=GetTeamNum();
 
+   // No team (DM): everyone but the local player counts as an enemy.
    if(PawnTeamNum==255)
-   {
-       if(Controller==None || PlayerController(Controller)==None || PlayerController(Controller) !=LocalPC)
-           return true;
-       return false;
-   }
+       return Controller==None || Controller!=LocalPC;
 
-   P = Pawn(LocalPC.ViewTarget);
-   if(LocalPC.PlayerReplicationInfo.bOnlySpectator && P != None)
-   {
-       LocalPlayerTeamNum = P.GetTeamNum();
-   }
-
-   if(bEnemyBased && LocalPC.PlayerReplicationInfo!=None)
-       return (PawnTeamNum!=LocalPlayerTeamNum);
-   else
+   // The viewer's team only matters for enemy based colors.
+   if(!bEnemyBased || LocalPC==None || LocalPC.PlayerReplicationInfo==None)
        return (PawnTeamNum==1);
+
+   // A spectator sees the game from the team of the player they watch.
+   if(LocalPC.PlayerReplicationInfo.bOnlySpectator)
+   {
+       P = Pawn(LocalPC.ViewTarget);
+       if(P != None)
+           return (PawnTeamNum!=P.GetTeamNum());
+   }
+   return (PawnTeamNum!=LocalPC.GetTeamNum());
 }
 
 simulated function color CapColor(color ColorToCap, optional int furthercap)
