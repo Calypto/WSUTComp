@@ -236,6 +236,7 @@ function NewNet_ServerStartFire(byte Mode, byte ClientTimeStamp, float DT, Repli
     // EXACT-STAMP: lag as of now; DoTrace adds the server time until the shot fires
     NewNet_ShockBeamFire(FireMode[Mode]).PingDT = M.ClientTimeStamp - M.GetStamp(ClientTimeStamp)-DT;
     NewNet_ShockBeamFire(FireMode[Mode]).StampTakenAt = M.ClientTimeStamp;
+    NewNet_ShockBeamFire(FireMode[Mode]).ClientDT = DT; // DODGE-GRACE
     NewNet_ShockBeamFire(FireMode[Mode]).bStampPending = true;
     NewNet_ShockBeamFire(FireMode[Mode]).bUseEnhancedNetCode = true;
     NewNet_ShockBeamFire(FireMode[Mode]).AverDT = M.AverDT;

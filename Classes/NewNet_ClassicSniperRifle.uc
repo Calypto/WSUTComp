@@ -145,6 +145,7 @@ function NewNet_ServerStartFire(byte Mode, byte ClientTimeStamp, float dt, Repli
     // EXACT-STAMP: lag as of now; DoTrace adds the server time until the shot fires
     F.PingDT = M.ClientTimeStamp - M.GetStamp(ClientTimeStamp)-DT;
     F.StampTakenAt = M.ClientTimeStamp;
+    F.ClientDT = DT; // DODGE-GRACE
     F.bStampPending = true;
     F.bUseEnhancedNetCode = true;
     F.AverDT = M.AverDT;

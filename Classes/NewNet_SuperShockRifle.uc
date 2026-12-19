@@ -258,6 +258,7 @@ function NewNet_ServerStartFire(byte Mode, byte ClientTimeStamp, float DT, Repli
     NewNet_SuperShockBeamFire(FireMode[Mode]).bUseReplicatedInfo=M.IsReasonableFireStart(Pawn(Owner), NewNet_SuperShockBeamFire(FireMode[Mode]).SavedVec, NewNet_SuperShockBeamFire(FireMode[Mode]).PingDT);
     NewNet_SuperShockBeamFire(FireMode[Mode]).bUseReplicatedRot=true;
     NewNet_SuperShockBeamFire(FireMode[Mode]).StampTakenAt = M.ClientTimeStamp; // EXACT-STAMP, after ClearClientAim
+    NewNet_SuperShockBeamFire(FireMode[Mode]).ClientDT = DT; // DODGE-GRACE
     NewNet_SuperShockBeamFire(FireMode[Mode]).bStampPending = true;
 
     if ( (FireMode[Mode].NextFireTime <= Level.TimeSeconds + FireMode[Mode].PreFireTime)

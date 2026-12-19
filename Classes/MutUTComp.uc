@@ -126,6 +126,10 @@ var config bool bSinglePassTimeTravelTrace;
 // PUSH-GRACE: keep a NewNet shot's client fire start when a push its client hadn't seen
 // yet explains the gap, see IsReasonableFireStart
 var config bool bPushedFireStartGrace; // PUSH-GRACE
+// DODGE-GRACE: count a believed hit on a player whose sudden course change the shooter's
+// client hadn't received yet, see DodgeGraceTrace. 0 off, 1 dodges, knockback and jumps
+// (UTComp_xPawn's course record), 2 also any velocity change (PawnCollisionCopy history)
+var config byte DodgeGraceMode; // DODGE-GRACE
 // LINK-AIM: the client sends each link beam hit with its own aim, fire start and stamp,
 // see NewNet_LinkGun.NewNet_ServerBeamHit
 var config bool bClientLinkBeamHits; // LINK-AIM
@@ -210,6 +214,14 @@ var float LastReplicatedAverDT;
 // The cap bounds how far from the server's eye a claimed fire start may be.
 const PUSH_GRACE_SLACK = 0.05; // PUSH-GRACE
 const PUSH_GRACE_MAX = 160.0;  // PUSH-GRACE
+
+// DODGE-GRACE, see DodgeGraceTrace. The client's DT is capped because it isn't checked on
+// arrival. The slack is how long after a course change could have reached the client a
+// shot still gets the grace (updates held back by bandwidth, the engine's smoothing).
+const DODGE_GRACE_MAX_DT = 0.1;      // DODGE-GRACE
+const DODGE_GRACE_SLACK = 0.05;      // DODGE-GRACE
+const DODGE_GRACE_MAX = 50.0;        // DODGE-GRACE: furthest ghost before the change can have arrived
+const DODGE_GRACE_TELEPORT = 512.0;  // DODGE-GRACE: a history ghost this far off was a teleport
 
 // newnet 
 var class<weapon> WeaponClasses[13];
@@ -871,6 +883,141 @@ final function bool IsReasonableFireStart(Pawn P, vector V, float ClientLag)
     if(D.X*D.X + D.Y*D.Y >= Extra*Extra)                                            // PUSH-GRACE
         return false;                                                               // PUSH-GRACE
     return FastTrace(V, P.Location + P.BaseEyeHeight * vect(0,0,1));               // PUSH-GRACE
+}
+
+// DODGE-GRACE: for a shot whose client believed it hit Target, when the rewound trace and
+// the believed-hit retry both missed it. Callers check DodgeGraceMode != 0 first.
+//
+// The shooter's client draws other players along the last velocity it got
+// (APawn::TickSimulated). After a correction it keeps them up to half the gap, at most
+// CollisionRadius, back toward where it had them (APawn::PostNetReceiveLocation). So a dodge,
+// push or jump that happened after the last state the client had is drawn on the old course,
+// which the server's history never held, and the retry (which searches along the real path)
+// can't reach it. This tests Target's cylinder where the client was still drawing it (the
+// ghost), then halfway back toward the rewound spot A.
+//
+// A ghost comes from UTComp_xPawn's course record (mode 1 and 2), or from each history entry
+// of the 50 ms before the shot's stamp, as the client would have extrapolated it (mode 2).
+// It may be up to DODGE_GRACE_MAX from A while the change can't have reached the client (it
+// came after the stamp), and up to CollisionRadius for DODGE_GRACE_SLACK after that.
+//
+// End is where the rewound trace stopped, so walls and other players in front still block.
+// On a hit, PawnHitLocation is the hit moved onto Target, as for copy hits.
+final function bool DodgeGraceTrace(Pawn Target, float PingDT, float ClientDT, vector Start, vector End,
+    out vector HitLocation, out vector HitNormal, out vector PawnHitLocation)
+{
+    local PawnCollisionCopy C;
+    local UTComp_xPawn X;
+    local vector A, Off, LastOff;
+    local float Age, Cap, Ts, S, SizeSq;
+    local int i, Newest, Hi, Pivot, Tests;
+    local bool bEvent, bTested;
+
+    for(C = PCC; C != None; C = C.Next)
+        if(C.CopiedPawn == Target)
+            break;
+    // Only plain cylinders (players on foot); vehicles can't dodge
+    if(C == None || !C.bNativeTrace)
+        return false;
+    // The retry left this copy at its last offset
+    C.TimeTravelPawn(PingDT);
+    if(!C.bPendingPlace)
+        return false;
+    A = C.PendingLocation;
+
+    if(ClientDT < 0.0)
+        ClientDT = 0.0;
+    else if(ClientDT > DODGE_GRACE_MAX_DT)
+        ClientDT = DODGE_GRACE_MAX_DT;
+
+    // The course record: Age is how long before the rewind time the change came. Pawn time
+    // and the lag-comp clock differ by a constant (the change is recorded in a ServerMove or
+    // a hit, and the shot is traced after MutUTComp.Tick), so PingDT works for both.
+    X = UTComp_xPawn(Target);
+    if(X != None)
+    {
+        Age = Level.TimeSeconds - PingDT - X.NewNetCourseTime;
+        bEvent = Age >= 0.0 && Age <= ClientDT + DODGE_GRACE_SLACK;
+    }
+
+    // The history: the newest entry at or before the stamp S, then older ones back to
+    // S - DODGE_GRACE_SLACK. The entry at S is the state the client got with the stamp.
+    // S is rebuilt from PingDT, so 1 ms keeps rounding from missing that entry.
+    Newest = -1;
+    i = -1;
+    Ts = ClientTimeStamp - PingDT;
+    S = Ts - ClientDT + 0.001;
+    if(DodgeGraceMode >= 2 && C.bRecordVelocity && C.PawnHistory.Length > C.HistoryStart
+        && C.PawnHistory[C.HistoryStart].TimeStamp <= S)
+    {
+        i = C.HistoryStart;
+        Hi = C.PawnHistory.Length - 1;
+        while(i < Hi)
+        {
+            Pivot = (i + Hi + 1) / 2;
+            if(C.PawnHistory[Pivot].TimeStamp <= S)
+                i = Pivot;
+            else
+                Hi = Pivot - 1;
+        }
+        Newest = i;
+    }
+
+    while(true)
+    {
+        if(bEvent)
+        {
+            bEvent = false;
+            Off = X.NewNetCourseLoc + X.NewNetCourseVel * Age - A;
+            // After the stamp: a dodge or jump in the next tick's moves is noted with the
+            // stamp's own time (moves run before the clock advances), hence <= and 1 ms
+            if(Age <= ClientDT + 0.001)
+                Cap = DODGE_GRACE_MAX;
+            else
+                Cap = C.CollisionRadius;
+        }
+        else if(i >= C.HistoryStart && C.PawnHistory[i].TimeStamp >= S - DODGE_GRACE_SLACK)
+        {
+            Off = C.PawnHistory[i].Location + C.PawnHistory[i].Velocity * (Ts - C.PawnHistory[i].TimeStamp) - A;
+            if(i == Newest)
+                Cap = DODGE_GRACE_MAX;
+            else
+                Cap = C.CollisionRadius;
+            i--;
+        }
+        else
+            break;
+
+        // Too close to A to add anything, or a teleport
+        SizeSq = Off dot Off;
+        if(SizeSq < 16.0 || SizeSq > DODGE_GRACE_TELEPORT * DODGE_GRACE_TELEPORT)
+            continue;
+        if(SizeSq > Cap * Cap)
+            Off *= Cap / Sqrt(SizeSq);
+        // History entries before a change all give about the same ghost
+        if(bTested && (Off - LastOff) dot (Off - LastOff) < 100.0)
+            continue;
+        bTested = true;
+        LastOff = Off;
+
+        // The ghost, then halfway back to A (the engine's smoothing draws it in between)
+        C.PendingLocation = A + Off;
+        if(!C.NativeTrace(HitLocation, HitNormal, Start, End))
+        {
+            C.PendingLocation = A + 0.5 * Off;
+            if(!C.NativeTrace(HitLocation, HitNormal, Start, End))
+            {
+                C.PendingLocation = A;
+                if(++Tests >= 4)
+                    return false;
+                continue;
+            }
+        }
+        PawnHitLocation = HitLocation + Target.Location - C.PendingLocation;
+        C.PendingLocation = A;
+        return true;
+    }
+    return false;
 }
 
 
@@ -2049,6 +2196,7 @@ static function FillPlayInfo (PlayInfo PlayInfo)
     PlayInfo.AddSetting("UTComp NewNet", "LinkBeamTraceInterval", "Link Beam Lag-Comp Trace Interval (0.020)", security, weight, "Text","0;0.0:1.0",,False,False);
     PlayInfo.AddSetting("UTComp NewNet", "bSinglePassTimeTravelTrace", "Single-Pass Lag-Comp Traces", security, weight, "Check");
     PlayInfo.AddSetting("UTComp NewNet", "bPushedFireStartGrace", "Push Grace", security, weight, "Check"); // PUSH-GRACE
+    PlayInfo.AddSetting("UTComp NewNet", "DodgeGraceMode", "Dodge Grace", security, weight, "Select", "0;Off;1;Dodges, knockback, jumps;2;Any velocity change"); // DODGE-GRACE
     PlayInfo.AddSetting("UTComp NewNet", "bClientLinkBeamHits", "Link Beam Client Aim", security, weight, "Check"); // LINK-AIM
     PlayInfo.AddSetting("UTComp NewNet", "VehicleUpdateMode", "Vehicle Update Rate", security, weight, "Select", "0;Off (stock);1;Move rate, stock while firing;2;Move rate");
     PlayInfo.AddSetting("UTComp NewNet", "SpectatorUpdateRate", "Spectator Update Rate", security, weight, "Select", "0;Off (stock);50;50 per second;20;20 per second;10;10 per second");
@@ -2144,6 +2292,7 @@ static event string GetDescriptionText(string PropName)
         case "LinkBeamTraceInterval": return "Seconds between lag-compensated link beam traces between hits. Higher saves more CPU; lower keeps linking and other players' view of the beam closer to every tick. (default 0.020)";
         case "bSinglePassTimeTravelTrace": return "Finds lag-compensated hits with one engine trace instead of two, saving a trace per shot and per projectile catch-up step. Same hits; hit locations on rewound players can differ only in the last decimal places. (default off)";
         case "bPushedFireStartGrace": return "A shot fired just as an enemy's hit pushes you still starts where you were on your screen, instead of from where the push already moved you on the server, so trades where both shots hit register for both players. Off: such shots fire from the pushed position and often miss. Applies to shock, super shock, lightning gun, classic sniper, rockets and flak, and the link beam when Link Beam Client Aim is on. (default on)"; // PUSH-GRACE
+        case "DodgeGraceMode": return "A shot that hit a player on your screen still counts when they had just dodged, been knocked back or jumped and your client hadn't received it yet. Your screen keeps drawing them on their old course until the update arrives; the server now also checks the shot there, up to 50 uu from where they really were, and up to 25 uu for 50 ms after the update could have arrived. Players who dodge are hit by such shots for that much longer. Any velocity change also covers jump pads and everything else that suddenly changes a player's speed, at a small cost every server tick (about 0.2 microseconds per player). Off: only the rewound position and the usual 40 ms retry count. Applies to shock, super shock, lightning gun and classic sniper. (default Dodges, knockback, jumps)"; // DODGE-GRACE
         case "bClientLinkBeamHits": return "Link beam damage follows the aim and position you had on your screen when each hit happened, instead of the server's slightly older copy of your view. Fixes the beam trailing strafing targets and the first hit after a flick. Turn on Limit Link Beam Lag-Comp Traces with it: then each hit's trace replaces a tick trace, otherwise each hit costs one extra lag-compensated trace. Off: the server aims each hit itself. (default on)"; // LINK-AIM
         case "VehicleUpdateMode": return "How often players in vehicles send their controls and aim to the server. Off is stock: drivers send every frame (about 20 KB/s at 460 FPS) and passengers every second frame (about 14 KB/s). The move rate modes send at the NetMoveDelta rate, about 4-5 KB/s, and immediately whenever a fire button changes, or for drivers throttle, steering, jump or crouch, and for passengers crouch. 'Stock while firing' keeps the stock rate while a fire button is held, so held fire aims exactly as with Off. 'Move rate' keeps the lower rate while firing too, so shots fired while turning use aim up to one NetMoveDelta older. (default off)";
         case "SpectatorUpdateRate": return "How often spectators send their camera to the server while it is still: watching, following a player, or waiting for the match. Stock sends every second frame, about 13 KB/s at 460 FPS; 50, 20 and 10 per second are about 3, 1.5 and 1 KB/s. Stock already keeps only the newest of these moves, so the only effect is that the server gets the spectator's view a little later, which it only uses to pick what is in view when spectating from behind. A spectator flying the camera keeps the stock rate. (default off)";
@@ -2432,6 +2581,7 @@ defaultproperties
      bSinglePassTimeTravelTrace=false
      // PUSH-GRACE
      bPushedFireStartGrace=true
+     DodgeGraceMode=1 // DODGE-GRACE
      bClientLinkBeamHits=true // LINK-AIM
      VehicleUpdateMode=0
      SpectatorUpdateRate=0

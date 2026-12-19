@@ -11,8 +11,10 @@ Release Notes
 
 V35
 - Netcode
-  - Add handling for unregistered shots caused by knockback not yet reaching your client
+  - Add handling for unregistered shots caused by knockback before your client received it
     - Add "Push Grace" server setting (default on) when firing fully-compensated weapons (anything except Assault Rifle, Bio, Link plasma, Minigun; the Link beam is included when "Link Beam Client Aim" is on)
+  - Add handling for unregistered shots on players who dodged, were knocked back, or jumped just before your shot, before your client received it
+    - Add "Dodge Grace" server setting (default "Dodges, knockback, jumps"; "Any velocity change" also covers jump pads at a small per-tick cost) for the Shock Rifle, Super Shock Rifle, Lightning Gun and Classic Sniper Rifle
   - Add "Link Beam Client Aim" server setting (default on): each Link beam hit follows the aim and position you had on your screen; it is now fully-compensated
   - Your own Link beam now appears the moment you press fire and disappears the moment you release, instead of having to wait a RTT (quick taps showed no beam at all)
   - Add "Vehicle Snap" client setting under Misc tab which disables smoothing for vehicles, which reduces some delay in vehicle positions at the cost of unsmooth vehicle movement
@@ -26,6 +28,7 @@ V35
   - Add "Trim saved moves instead of clearing" server setting (default on) which drops only the oldest saved moves when a client reaches Max saved moves, instead of clearing them all and rubber banding at high FPS and ping
 - Optimizations
   - Trim script calls in `BS_xPlayer.ServerMove`
+  - Trim script calls in `BS_xPlayer.ReplicateMove`
   - Lag-compensated shots check rewound players on foot with a direct engine check, instead of moving each one into place with collision on
   - Use native integer math for the NewNet tick stamps, and fewer script calls when sorting out what a lag-compensated trace hit
   - Lag-compensated shots only move a rewound player's or vehicle's collision copy into place when the shot passes near it, instead of moving every copy for every shot (most of a shot's server cost on busy Onslaught servers). This replaces the "Only Place Lag-Comp Copies Near Traces" server setting, which was off by default
@@ -33,6 +36,7 @@ V35
   - Trim script calls in the server's per-tick camera calculation for players in vehicles, vehicle turrets, and on foot in first person
   - Add "Spectator Camera Rate" server setting (default off) which works out the server-side camera of spectators and dead players watching someone 20 or 10 times a second instead of every tick
   - Numerous optimizations for Onslaught, including for ONSPlus-derived code
+  - 
 - General
   - Remove shield overlay color on a spawned player once they fire in brightskin mode 3
   - Fixed self-knockback failing to work after a teammate did splash damage next to your vehicle with teammate boosting disabled

@@ -5,6 +5,7 @@ var float PingDT;
 // EXACT-STAMP: server, the clock when NewNet_ServerStartFire measured PingDT, added once in DoTrace
 var float StampTakenAt;
 var bool bStampPending;
+var float ClientDT; // DODGE-GRACE: server, the DT the client sent with the shot
 var bool bUseEnhancedNetCode;
 
 // What the client sent with the shot, see NewNet_ClassicSniperRifle.NewNet_ServerStartFire
@@ -101,6 +102,7 @@ function DoTrace(Vector Start, Rotator Dir)
     local vector PawnHitLocation, AltHitLocation, AltHitNormal, AltPawnHitLocation;
     local float f;
     local BS_xPlayer MismatchPC;
+    local vector GraceEnd; // DODGE-GRACE
 
     if(!bUseEnhancedNetCode)
     {
@@ -165,6 +167,22 @@ function DoTrace(Vector Start, Rotator Dir)
                 else
                     f = -1.0*f+0.01;
             }
+
+            // DODGE-GRACE: the target may have changed course after the last state this
+            // client had, see MutUTComp.DodgeGraceTrace
+            if(Other != BelievedHitActor && NewNet_ClassicSniperRifle(Weapon).M.DodgeGraceMode != 0 && Pawn(BelievedHitActor) != None) // DODGE-GRACE
+            {                                                                       // DODGE-GRACE
+                GraceEnd = End;                                                     // DODGE-GRACE
+                if(Other != None)                                                   // DODGE-GRACE
+                    GraceEnd = HitLocation;                                         // DODGE-GRACE
+                if(NewNet_ClassicSniperRifle(Weapon).M.DodgeGraceTrace(Pawn(BelievedHitActor), PingDT, ClientDT, Start, GraceEnd, AltHitLocation, AltHitNormal, AltPawnHitLocation)) // DODGE-GRACE
+                {                                                                   // DODGE-GRACE
+                    Other = BelievedHitActor;                                       // DODGE-GRACE
+                    HitLocation = AltHitLocation;                                   // DODGE-GRACE
+                    HitNormal = AltHitNormal;                                       // DODGE-GRACE
+                    PawnHitLocation = AltPawnHitLocation;                           // DODGE-GRACE
+                }                                                                   // DODGE-GRACE
+            }                                                                       // DODGE-GRACE
         }
         else if(!bBelievesHit && Other != None && (Other.IsA('xPawn') || Other.IsA('Vehicle')))
         {

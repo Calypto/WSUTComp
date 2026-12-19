@@ -355,6 +355,32 @@ the belief flag from being an exploit: a client can't claim a hit on someone who
 never near the beam at any plausible offset, and can't shrug off a hit that was solid
 across the whole window.
 
+**Dodge grace (`DodgeGraceMode`, default 1).** <!-- DODGE-GRACE --> The re-search
+moves along the target's *real* path, but the shooter's client doesn't draw that path.
+A player's position is only sent when their velocity changes, and in between the client
+extrapolates it along the last velocity it got (`APawn::TickSimulated`). When an update
+arrives, the client keeps drawing the player up to half the gap, at most
+`CollisionRadius`, back toward where it had them (`APawn::PostNetReceiveLocation`). So a
+dodge, push or jump that happened after the last state the client had is drawn on the
+old course, which the server's history never held. A reversing dodge gives about 11 uu of
+error per 10 ms of delay. When a believed hit still misses after the re-search,
+`MutUTComp.DodgeGraceTrace` tests the target's cylinder at that "ghost" and halfway back
+toward the rewound spot. The test runs only up to where the baseline trace stopped, so walls and other players
+in front still block. A hit there counts, mapped onto the real player like a copy hit.
+- Mode 1 takes the ghost from `UTComp_xPawn`'s course record: the time, place and
+  velocity (plus a lift's) just before the latest dodge, push of at least 100 uu/s, jump
+  or double jump. The ghost is `place + velocity × age`.
+- Mode 2 also stores each player's velocity in the `PawnCollisionCopy` history every tick.
+  It extrapolates each entry from 50 ms before the shot's stamp up to the stamp, as the
+  client would have, which covers jump pads and anything else that changes a player's
+  speed. Entries that land too close to the rewound spot, too close to an earlier ghost,
+  or over 512 uu away (a teleport) are skipped.
+- The ghost may be up to 50 uu from the rewound spot while the change came after the
+  shot's stamp (the client can't have it), and up to 25 uu for 50 ms after that (an
+  update held back by bandwidth, or the engine's smoothing). The client's DT is capped at
+  0.1 s here. At most 4 ghosts are tested per shot, each with two native cylinder checks
+  (`TraceThisActor`).
+
 **d) Restore the world** (`UnTimeTravel`, `NewNet_ShockBeamFire.uc:328`): every
 proxy's collision is turned back off. Damage is applied to the real `Other` via
 `TakeDamage`, and the authoritative beam effect is replicated to other clients.

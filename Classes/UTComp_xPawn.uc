@@ -94,6 +94,16 @@ var Range    TPCamDistRange;
 var float NewNetPushStart, NewNetPushLast, NewNetPushSpeed; // PUSH-GRACE
 const PUSH_BURST_GAP = 0.5;                                  // PUSH-GRACE
 
+// DODGE-GRACE: this pawn's latest sudden course change (a dodge, a push of at least
+// COURSE_MIN_PUSH uu/s, a jump or double jump), read by MutUTComp.DodgeGraceTrace: when
+// (Level.TimeSeconds), where it was and its velocity just before. The velocity includes a
+// non-world Base's (a lift), since other clients move the pawn along with their copy of it.
+// Only the first change of a tick is kept, e.g. for several flak chunks. Recorded where it
+// happens (Dodge, AddVelocity, DoJump, DoDoubleJump); used on the server only.
+var float NewNetCourseTime;                   // DODGE-GRACE
+var vector NewNetCourseLoc, NewNetCourseVel;  // DODGE-GRACE
+const COURSE_MIN_PUSH = 100.0;                // DODGE-GRACE: smaller pushes (link shaft, lightning gun) don't replace a record
+
 replication
 {
   reliable if (Role==ROLE_Authority)
@@ -1520,6 +1530,16 @@ function AddVelocity( vector NewVelocity)
     }                                                          // PUSH-GRACE
     NewNetPushSpeed += VSize(NewVelocity);                     // PUSH-GRACE
     NewNetPushLast = Level.TimeSeconds;                        // PUSH-GRACE
+    // DODGE-GRACE: a push big enough to show is a course change (Base still set here)
+    if ( ((NewVelocity dot NewVelocity) >= COURSE_MIN_PUSH * COURSE_MIN_PUSH) // DODGE-GRACE
+        && (Level.TimeSeconds != NewNetCourseTime) )           // DODGE-GRACE
+    {                                                          // DODGE-GRACE
+        NewNetCourseTime = Level.TimeSeconds;                  // DODGE-GRACE
+        NewNetCourseLoc = Location;                            // DODGE-GRACE
+        NewNetCourseVel = Velocity;                            // DODGE-GRACE
+        if ( (Base != None) && !Base.bWorldGeometry )          // DODGE-GRACE
+            NewNetCourseVel += Base.Velocity;                  // DODGE-GRACE
+    }                                                          // DODGE-GRACE
     if ( (Physics == PHYS_Falling) && (AIController(Controller) != None) )
         ImpactVelocity += NewVelocity;
     if ( (Physics == PHYS_Walking)
@@ -1748,12 +1768,19 @@ function bool Dodge(eDoubleClickDir DoubleClickMove)
     local Actor HitActor;
     local EPhysics SavedPhysics;
     local bool bDidDodge;
+    local vector OldLoc, OldVel; // DODGE-GRACE
 
     if (RepInfo == None)
     {
         foreach DynamicActors(class'UTComp_ServerReplicationInfo', RepInfo)
             break;
     }
+
+    // DODGE-GRACE: the course before the dodge, noted below if it happens
+    OldLoc = Location;                          // DODGE-GRACE
+    OldVel = Velocity;                          // DODGE-GRACE
+    if ( (Base != None) && !Base.bWorldGeometry ) // DODGE-GRACE
+        OldVel += Base.Velocity;                // DODGE-GRACE
 
     // Apply custom terrain logic when falling (sliding off steep slopes)
     if (RepInfo != None && RepInfo.bAllowTerrainDodge && Physics == PHYS_Falling)
@@ -1790,7 +1817,15 @@ function bool Dodge(eDoubleClickDir DoubleClickMove)
                 SetPhysics(SavedPhysics);
 
             if (bDidDodge)
+            {
                 ResetAirJumpsForMultiDodge();
+                if ( Level.TimeSeconds != NewNetCourseTime ) // DODGE-GRACE
+                {                                          // DODGE-GRACE
+                    NewNetCourseTime = Level.TimeSeconds;  // DODGE-GRACE
+                    NewNetCourseLoc = OldLoc;              // DODGE-GRACE
+                    NewNetCourseVel = OldVel;              // DODGE-GRACE
+                }                                          // DODGE-GRACE
+            }
 
             return bDidDodge;
         }
@@ -1798,7 +1833,15 @@ function bool Dodge(eDoubleClickDir DoubleClickMove)
 
     bDidDodge = Super.Dodge(DoubleClickMove);
     if (bDidDodge)
+    {
         ResetAirJumpsForMultiDodge();
+        if ( Level.TimeSeconds != NewNetCourseTime ) // DODGE-GRACE
+        {                                          // DODGE-GRACE
+            NewNetCourseTime = Level.TimeSeconds;  // DODGE-GRACE
+            NewNetCourseLoc = OldLoc;              // DODGE-GRACE
+            NewNetCourseVel = OldVel;              // DODGE-GRACE
+        }                                          // DODGE-GRACE
+    }
 
     return bDidDodge;
 }
@@ -1811,6 +1854,66 @@ function ResetAirJumpsForMultiDodge()
 {
     if (RepInfo != None && RepInfo.MaxMultiDodges > 0)
         MultiJumpRemaining = MaxMultiJump;
+}
+
+// DODGE-GRACE: xPawn.DoJump with the jump noted in the course record (see NewNetCourseTime).
+// xPawn's body is written out here and the stock jump (Pawn.DoJump, which UnrealPawn
+// doesn't override) is called directly, so this adds no script call. The course includes
+// a lift's velocity, which the stock jump also adds.
+function bool DoJump( bool bUpdating )
+{
+    local vector OldVel;
+
+    // xPawn: the owning client starts an air jump near the apex of a jump or dodge here;
+    // DoDoubleJump notes it
+    if ( !bUpdating && CanDoubleJump() && (Abs(Velocity.Z) < 100) && IsLocallyControlled() )
+    {
+        if ( PlayerController(Controller) != None )
+            PlayerController(Controller).bDoubleJump = true;
+        DoDoubleJump(bUpdating);
+        MultiJumpRemaining -= 1;
+        return true;
+    }
+
+    OldVel = Velocity;
+    if ( (Base != None) && !Base.bWorldGeometry )
+        OldVel += Base.Velocity;
+    if ( Super(UnrealPawn).DoJump(bUpdating) )
+    {
+        if ( Level.TimeSeconds != NewNetCourseTime )
+        {
+            NewNetCourseTime = Level.TimeSeconds;
+            NewNetCourseLoc = Location;
+            NewNetCourseVel = OldVel;
+        }
+        if ( !bUpdating )
+            PlayOwnedSound(GetSound(EST_Jump), SLOT_Pain, GruntVolume,,80);
+        return true;
+    }
+    return false;
+}
+
+// DODGE-GRACE: xPawn.DoDoubleJump (which has no Super call) with the jump noted in the
+// course record. It only happens while falling, when there's no Base.
+function DoDoubleJump( bool bUpdating )
+{
+    PlayDoubleJump();
+
+    if ( !bIsCrouched && !bWantsToCrouch )
+    {
+        if ( !IsLocallyControlled() || (AIController(Controller) != None) )
+            MultiJumpRemaining -= 1;
+        if ( Level.TimeSeconds != NewNetCourseTime )
+        {
+            NewNetCourseTime = Level.TimeSeconds;
+            NewNetCourseLoc = Location;
+            NewNetCourseVel = Velocity;
+        }
+        Velocity.Z = JumpZ + MultiJumpBoost;
+        SetPhysics(PHYS_Falling);
+        if ( !bUpdating )
+            PlayOwnedSound(GetSound(EST_DoubleJump), SLOT_Pain, GruntVolume,,80);
+    }
 }
 
 // A pawn being spawned (no Controller yet) is refused wherever it overlaps another pawn.

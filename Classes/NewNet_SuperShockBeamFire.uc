@@ -9,6 +9,7 @@ var float PingDT;
 // EXACT-STAMP: server, the clock when NewNet_ServerStartFire measured PingDT, added once in DoTrace
 var float StampTakenAt;
 var bool bStampPending;
+var float ClientDT; // DODGE-GRACE: server, the DT the client sent with the shot
 var bool bSkipNextEffect;
 var bool bUseEnhancedNetCode;
 var bool bBelievesHit;
@@ -66,6 +67,7 @@ function DoTrace(Vector Start, Rotator Dir)
 	local vector AltHitlocation,altHitNormal,altPawnHitLocation;
 	local float f;
     local BS_xPlayer MismatchPC;
+    local vector GraceEnd; // DODGE-GRACE
 
 //	local vector ShockLoc;
 
@@ -155,6 +157,21 @@ function DoTrace(Vector Start, Rotator Dir)
                 }
               //  if(abs(f)<9.0)
                 //   log("Failed to fix");
+
+                // DODGE-GRACE: the target may have changed course after the last state
+                // this client had, see MutUTComp.DodgeGraceTrace
+                if(Other != BelievedHitActor && NewNet_SuperShockRifle(Weapon).M.DodgeGraceMode != 0 && Pawn(BelievedHitActor) != None) // DODGE-GRACE
+                {                                                                       // DODGE-GRACE
+                    GraceEnd = End;                                                     // DODGE-GRACE
+                    if(Other != None)                                                   // DODGE-GRACE
+                        GraceEnd = HitLocation;                                         // DODGE-GRACE
+                    if(NewNet_SuperShockRifle(Weapon).M.DodgeGraceTrace(Pawn(BelievedHitActor), PingDT, ClientDT, Start, GraceEnd, AltHitLocation, AltHitNormal, AltPawnHitLocation)) // DODGE-GRACE
+                    {                                                                   // DODGE-GRACE
+                        Other = BelievedHitActor;                                       // DODGE-GRACE
+                        PawnHitLocation = AltPawnHitLocation;                           // DODGE-GRACE
+                        HitLocation = AltHitLocation;                                   // DODGE-GRACE
+                    }                                                                   // DODGE-GRACE
+                }                                                                       // DODGE-GRACE
             }
         }
         else if(bFirstGo && !bBelievesHit && Other!=None && (Other.IsA('xpawn') || Other.IsA('Vehicle')))

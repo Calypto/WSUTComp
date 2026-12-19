@@ -27,6 +27,7 @@ struct PawnHistoryElement
     var rotator Rotation;
     var bool bCrouched;
     var float TimeStamp;
+    var vector Velocity; // DODGE-GRACE: only stored with bRecordVelocity
 //    var EPhysics Physics;
 };
 
@@ -60,6 +61,11 @@ var bool bNativeTrace;
 // bounding sphere with a wide margin; 0 places it for every trace (the old behaviour).
 var float MeshReach;
 
+// DODGE-GRACE: the history also keeps the pawn's velocity, for MutUTComp.DodgeGraceTrace in
+// its "any velocity change" mode. Set at spawn (one copy per pawn), so a mode change applies
+// from each pawn's next copy.
+var bool bRecordVelocity; // DODGE-GRACE
+
 
 function PostBeginPlay()
 {
@@ -71,6 +77,7 @@ function PostBeginPlay()
     if(M != None)
     {
         MAX_HISTORY_LENGTH = M.PawnCollisionHistoryLength;
+        bRecordVelocity = M.DodgeGraceMode >= 2; // DODGE-GRACE
     }
 }
 
@@ -520,6 +527,8 @@ function tick(float DeltaTime)
     PawnHistory[i].Rotation = CopiedPawn.Rotation;
     PawnHistory[i].bCrouched = CopiedPawn.bIsCrouched;
     PawnHistory[i].TimeStamp = Now;
+    if(bRecordVelocity)                                  // DODGE-GRACE
+        PawnHistory[i].Velocity = CopiedPawn.Velocity;   // DODGE-GRACE
     //PawnHistory[i].Physics = CopiedPawn.Physics;
 
     //Drop history older than MAX_HISTORY_LENGTH
