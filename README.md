@@ -36,7 +36,6 @@ V35
   - Trim script calls in the server's per-tick camera calculation for players in vehicles, vehicle turrets, and on foot in first person
   - Add "Spectator Camera Rate" server setting (default off) which works out the server-side camera of spectators and dead players watching someone 20 or 10 times a second instead of every tick
   - Numerous optimizations for Onslaught, including for ONSPlus-derived code
-  - 
 - General
   - Remove shield overlay color on a spawned player once they fire in brightskin mode 3
   - Fixed self-knockback failing to work after a teammate did splash damage next to your vehicle with teammate boosting disabled
